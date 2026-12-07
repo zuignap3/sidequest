@@ -1,0 +1,123 @@
+name: Build SIDEQUEST Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Generate Android wrapper
+        run: |
+          mkdir -p android/app/src/main/java/nl/sidequest/online android/app/src/main/res/drawable
+          cd android
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'SIDEQUEST'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'nl.sidequest.online'
+              compileSdk 35
+              defaultConfig { applicationId 'nl.sidequest.online'; minSdk 26; targetSdk 35; versionCode 1; versionName '0.2' }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="SIDEQUEST" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="false" android:allowBackup="false">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/drawable/icon.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+            <path android:fillColor="#171D19" android:pathData="M0,0h48v48h-48z"/>
+            <path android:strokeColor="#A7DCA1" android:strokeWidth="3" android:fillColor="#00000000" android:pathData="M8,8h32v32h-32zM15,17l7,7 -7,7M25,31h9"/>
+          </vector>
+          EOF
+          cat > app/src/main/java/nl/sidequest/online/MainActivity.java <<'EOF'
+          package nl.sidequest.online;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.webkit.*;
+          import android.view.WindowInsets;
+          public class MainActivity extends Activity {
+            private WebView web;
+            private ValueCallback<Uri[]> chooser;
+            private static final String HOME = "https://zuignap3.github.io/sidequest/";
+            @Override public void onCreate(Bundle b) {
+              super.onCreate(b);
+              web = new WebView(this);
+              web.setBackgroundColor(0xff171d19);
+              web.setOnApplyWindowInsetsListener((v,i)->{
+                if(android.os.Build.VERSION.SDK_INT>=35){
+                  android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                  v.setPadding(a.left,a.top,a.right,a.bottom);
+                }
+                return i;
+              });
+              setContentView(web); web.requestApplyInsets();
+              WebSettings s=web.getSettings();
+              s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(false); s.setAllowContentAccess(true);
+              s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+              web.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
+                  Uri u=r.getUrl();
+                  if("https".equals(u.getScheme()) && "zuignap3.github.io".equals(u.getHost()) && u.getPath()!=null && u.getPath().startsWith("/sidequest/")) return false;
+                  if(r.isForMainFrame() && ("https".equals(u.getScheme()) || "http".equals(u.getScheme()))) {
+                    try {startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception ignored){}
+                  }
+                  return true;
+                }
+              });
+              web.setWebChromeClient(new WebChromeClient(){
+                @Override public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> cb,FileChooserParams p){
+                  if(chooser!=null)chooser.onReceiveValue(null); chooser=cb;
+                  try{startActivityForResult(p.createIntent(),11);return true;}
+                  catch(Exception e){chooser.onReceiveValue(null);chooser=null;return false;}
+                }
+              });
+              if(b==null || web.restoreState(b)==null)web.loadUrl(HOME);
+            }
+            @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);web.saveState(b);}
+            @Override protected void onActivityResult(int request,int result,Intent data){
+              super.onActivityResult(request,result,data);
+              if(request==11&&chooser!=null){chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));chooser=null;}
+            }
+            @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
+          }
+          EOF
+      - run: gradle -p android :app:assembleDebug --no-daemon
+      - name: Name APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk SIDEQUEST.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SIDEQUEST-APK
+          path: SIDEQUEST.apk
